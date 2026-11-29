@@ -148,7 +148,7 @@ class SiegeniaClient:
             await self._session.close()
         self._session = None
 
-    async def _send(self, command: Any, params: Optional[dict] = None, timeout: float = 5.0):
+    async def _send(self, command: Any, params: Optional[dict] = None, timeout: float = 15.0):
         if not self.connected:
             await self.connect()
             if not self.connected:
