@@ -109,6 +109,9 @@ class SiegeniaFanEntity(CoordinatorEntity, FanEntity):
         p = max(0, min(100, p))
         if p > 0:
             self._last_pct = p
+        # The device keeps its last fanpower while switched off; report 0 then.
+        if device_active(self.coordinator.data) is False:
+            return 0
         return p
 
     @property
@@ -124,7 +127,10 @@ class SiegeniaFanEntity(CoordinatorEntity, FanEntity):
             p = int(d.get("fanpower", 0) or 0)
         except Exception:
             p = 0
-        airflow = round(eff_max * p / 100) if eff_max else None
+        # fanpower is a percentage of the physical maximum, not of the manual cap.
+        airflow = round(raw_max * p / 100) if raw_max else None
+        if device_active(self.coordinator.data) is False:
+            airflow = 0
         manual_cap_field = None
         for k in ("maxfanpowermanual", "manual_maxfanpower"):
             if k in d:
@@ -137,16 +143,23 @@ class SiegeniaFanEntity(CoordinatorEntity, FanEntity):
             "manual_cap_reported": manual_cap_field,
             "effective_maxfanpower_m3h": eff_max,
             "airflow_m3h": airflow,
-            "systemname": d.get("systemname") or d.get("device_name"),
+            "systemname": d.get("systemname") or d.get("devicename") or d.get("device_name"),
         }
 
     async def async_set_percentage(self, percentage: int) -> None:
         target_pct = max(0, min(100, int(percentage or 0)))
+        if target_pct == 0:
+            # The device rejects fanpower 0; in Home Assistant 0 % means off.
+            await self.async_turn_off()
+            return
         params: dict[str, Any] = {
             "automode": False,
             "auto_mode": False,
             "fanpower": target_pct,
         }
+        if device_active(self.coordinator.data) is False:
+            # Setting a speed on a switched-off unit should also switch it on.
+            params.update(device_active_params(True))
         await self._client.set_device_params(params)
         await self.coordinator.async_request_refresh()
 
@@ -165,8 +178,7 @@ class SiegeniaFanEntity(CoordinatorEntity, FanEntity):
         # (fan/__init__.py: async_turn_on(percentage, preset_mode, **kwargs)),
         # so they have to be named parameters or the call raises a TypeError.
         if percentage is not None:
-            if device_active(self.coordinator.data) is False:
-                await self._client.set_device_params(device_active_params(True))
+            # async_set_percentage also switches a powered-off unit back on.
             await self.async_set_percentage(percentage)
             return
         if device_active(self.coordinator.data) is not None:

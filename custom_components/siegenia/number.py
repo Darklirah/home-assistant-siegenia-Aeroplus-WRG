@@ -9,7 +9,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.config_entries import ConfigEntry
 
 from .const import DOMAIN, DATA_CLIENT, DATA_COORDINATOR
-from .device import build_device_info
+from .device import build_device_info, device_active, device_active_params
 
 def _combined(data: dict | None) -> dict:
     data = data or {}
@@ -226,13 +226,20 @@ class SiegeniaFanPowerNumber(CoordinatorEntity, NumberEntity):
             pct = int(d.get("fanpower", 0) or 0)  # percent 0..100
         except Exception:
             pct = 0
-        eff_max = _effective_max_m3h(d)
-        return round(eff_max * pct / 100, 0)
+        # fanpower is a percentage of the physical maximum (maxfanpower); the
+        # manual cap only limits the slider, it does not rescale the value.
+        return round(_raw_max_m3h(d) * max(0, min(100, pct)) / 100, 0)
 
     async def async_set_native_value(self, value: float) -> None:
         d = self._d()
+        raw_max = _raw_max_m3h(d)
         eff_max = _effective_max_m3h(d)
         value = max(0.0, min(float(value), float(eff_max)))
-        pct = int(round((value * 100) / max(1.0, float(eff_max))))
+        pct = int(round((value * 100) / max(1.0, float(raw_max))))
+        if pct <= 0 and device_active(self.coordinator.data) is not None:
+            # The device rejects fanpower 0; switch the unit off instead.
+            await self._client.set_device_params(device_active_params(False))
+            await self.coordinator.async_request_refresh()
+            return
         await self._client.set_device_params({"automode": False, "auto_mode": False, "fanpower": pct})
         await self.coordinator.async_request_refresh()
